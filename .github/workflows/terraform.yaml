@@ -43,6 +43,9 @@ jobs:
     needs: check
     runs-on: ubuntu-latest
     environment: production
+    permissions:
+      contents: read
+      pull-requests: write
     defaults:
       run:
         working-directory: terraform/live
@@ -59,13 +62,82 @@ jobs:
           terraform_wrapper: false
 
       - name: Init
-        run: terraform init
+        run: terraform init -input=false
 
       - name: Plan
-        run: terraform plan -no-color -out=tfplan
+        shell: bash
+        run: |
+          set -o pipefail
+          terraform plan -input=false -no-color -out=tfplan | tee plan.txt
 
-      - name: Show plan
-        run: terraform show -no-color tfplan >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload plan artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: terraform-plan
+          path: |
+            terraform/live/tfplan
+            terraform/live/plan.txt
+          if-no-files-found: ignore
+          retention-days: 5
+
+      - name: Add plan to summary
+        if: always()
+        shell: bash
+        run: |
+          if [ -f plan.txt ]; then
+            {
+              echo "### Terraform plan"
+              echo '```terraform'
+              cat plan.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Comment plan on PR
+        if: always()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            let plan = '';
+            try {
+              plan = fs.readFileSync('terraform/live/plan.txt', 'utf8');
+            } catch (error) {
+              plan = `Unable to read plan output: ${error.message}`;
+            }
+            const limit = 60000;
+            if (plan.length > limit) {
+              plan = `${plan.slice(0, limit)}\n... (truncated, see the terraform-plan artifact)`;
+            }
+            const marker = '<!-- terraform-plan -->';
+            const body = `${marker}\n### Terraform plan\n\`\`\`terraform\n${plan}\n\`\`\``;
+            const { owner, repo } = context.repo;
+            const issue_number = context.payload.pull_request.number;
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number,
+              per_page: 100,
+            });
+            const existing = comments.find((comment) =>
+              comment.body && comment.body.includes(marker)
+            );
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner,
+                repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number,
+                body,
+              });
+            }
 
   apply:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -91,10 +163,10 @@ jobs:
           terraform_wrapper: false
 
       - name: Init
-        run: terraform init
+        run: terraform init -input=false
 
       - name: Plan
-        run: terraform plan -no-color -out=tfplan
+        run: terraform plan -input=false -no-color -out=tfplan
 
       - name: Apply
-        run: terraform apply -auto-approve tfplan
+        run: terraform apply -input=false -auto-approve tfplan
