@@ -1,0 +1,179 @@
+name: platform
+
+on:
+  pull_request:
+    paths:
+      - "deploy/**"
+      - ".github/workflows/platform.yaml"
+  push:
+    branches:
+      - main
+    paths:
+      - "deploy/**"
+      - ".github/workflows/platform.yaml"
+
+permissions:
+  contents: read
+
+env:
+  INGRESS_NGINX_VERSION: "4.15.1"
+  KUBE_PROMETHEUS_STACK_VERSION: "96.14.1"
+  PODINFO_VERSION: "7.1.0"
+
+jobs:
+  validate:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Add Helm repositories
+        run: |
+          set -euo pipefail
+          helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx
+          helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+          helm repo add podinfo https://stefanprodan.github.io/podinfo
+          helm repo update
+
+      - name: Lint and render charts
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          helm pull ingress-nginx/ingress-nginx --version "$INGRESS_NGINX_VERSION" --untar --untardir "$tmp"
+          helm pull prometheus-community/kube-prometheus-stack --version "$KUBE_PROMETHEUS_STACK_VERSION" --untar --untardir "$tmp"
+          helm pull podinfo/podinfo --version "$PODINFO_VERSION" --untar --untardir "$tmp"
+          helm lint "$tmp/ingress-nginx" -f deploy/ingress-nginx/values.yaml
+          helm lint "$tmp/kube-prometheus-stack" -f deploy/kube-prometheus-stack/values.yaml
+          helm lint "$tmp/podinfo" -f deploy/podinfo/values.yaml
+          helm template ingress-nginx "$tmp/ingress-nginx" -n ingress-nginx -f deploy/ingress-nginx/values.yaml > /dev/null
+          helm template kube-prometheus-stack "$tmp/kube-prometheus-stack" -n monitoring -f deploy/kube-prometheus-stack/values.yaml > /dev/null
+          helm template podinfo "$tmp/podinfo" -n podinfo -f deploy/podinfo/values.yaml > /dev/null
+
+      - name: Validate PrometheusRule manifest
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import yaml
+
+          with open("deploy/kube-prometheus-stack/rules/podinfo.yaml") as stream:
+              docs = [doc for doc in yaml.safe_load_all(stream) if doc]
+          assert len(docs) == 1, "expected exactly one YAML document"
+          assert docs[0].get("kind") == "PrometheusRule"
+          assert docs[0].get("metadata", {}).get("labels", {}).get("release") == "kube-prometheus-stack"
+          print("PrometheusRule YAML is valid")
+          PY
+
+  deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency:
+      group: platform-deploy
+      cancel-in-progress: false
+    env:
+      TF_VAR_twc_token: ${{ secrets.TWC_TOKEN }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.TF_STATE_ACCESS_KEY }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.TF_STATE_SECRET_KEY }}
+      GRAFANA_ADMIN_PASSWORD: ${{ secrets.GRAFANA_ADMIN_PASSWORD }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      KUBECONFIG: ${{ runner.temp }}/kubeconfig
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.5.7"
+          terraform_wrapper: false
+
+      - name: Get cluster kubeconfig
+        working-directory: terraform/live
+        run: |
+          set -euo pipefail
+          terraform init -input=false
+          terraform output -raw kubeconfig > "$KUBECONFIG"
+          chmod 600 "$KUBECONFIG"
+
+      - name: Add Helm repositories
+        run: |
+          set -euo pipefail
+          helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx
+          helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+          helm repo add podinfo https://stefanprodan.github.io/podinfo
+          helm repo update
+
+      - name: Create namespaces and secrets
+        run: |
+          set -euo pipefail
+          test -n "$GRAFANA_ADMIN_PASSWORD"
+          test -n "$TELEGRAM_BOT_TOKEN"
+          test -n "$TELEGRAM_CHAT_ID"
+          kubectl create namespace ingress-nginx --dry-run=client -o yaml | kubectl apply -f -
+          kubectl create namespace monitoring --dry-run=client -o yaml | kubectl apply -f -
+          kubectl create namespace podinfo --dry-run=client -o yaml | kubectl apply -f -
+          kubectl -n monitoring create secret generic grafana-admin \
+            --from-literal=admin-user=admin \
+            --from-literal=admin-password="$GRAFANA_ADMIN_PASSWORD" \
+            --dry-run=client -o yaml | kubectl apply -f -
+          kubectl -n monitoring create secret generic alertmanager-telegram \
+            --from-literal=bot_token="$TELEGRAM_BOT_TOKEN" \
+            --from-literal=chat_id="$TELEGRAM_CHAT_ID" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+      - name: Deploy ingress-nginx
+        run: |
+          set -euo pipefail
+          helm upgrade --install ingress-nginx ingress-nginx/ingress-nginx \
+            -n ingress-nginx --create-namespace \
+            --version "$INGRESS_NGINX_VERSION" \
+            -f deploy/ingress-nginx/values.yaml
+
+      - name: Deploy kube-prometheus-stack
+        run: |
+          set -euo pipefail
+          helm upgrade --install kube-prometheus-stack prometheus-community/kube-prometheus-stack \
+            -n monitoring --create-namespace \
+            --version "$KUBE_PROMETHEUS_STACK_VERSION" \
+            -f deploy/kube-prometheus-stack/values.yaml
+
+      - name: Apply podinfo PrometheusRule
+        run: |
+          set -euo pipefail
+          kubectl apply -f deploy/kube-prometheus-stack/rules/podinfo.yaml
+
+      - name: Deploy podinfo
+        run: |
+          set -euo pipefail
+          helm upgrade --install podinfo podinfo/podinfo \
+            -n podinfo --create-namespace \
+            --version "$PODINFO_VERSION" \
+            -f deploy/podinfo/values.yaml
+
+      - name: Wait for rollouts
+        run: |
+          set -euo pipefail
+          wait_for_rollout() {
+            local namespace="$1"
+            local resource="$2"
+            local name="$3"
+            for _ in $(seq 1 60); do
+              if kubectl -n "$namespace" get "$resource/$name" >/dev/null 2>&1; then
+                kubectl -n "$namespace" rollout status "$resource/$name" --timeout=10m
+                return
+              fi
+              sleep 5
+            done
+            echo "Timed out waiting for $resource/$name in namespace $namespace" >&2
+            kubectl -n "$namespace" get "$resource/$name" >&2
+            return 1
+          }
+          wait_for_rollout ingress-nginx deployment ingress-nginx-controller
+          wait_for_rollout monitoring statefulset prometheus-kube-prometheus-stack-prometheus
+          wait_for_rollout monitoring statefulset alertmanager-kube-prometheus-stack-alertmanager
+          wait_for_rollout monitoring deployment kube-prometheus-stack-grafana
+          wait_for_rollout podinfo deployment podinfo
+
+      - name: Remove kubeconfig
+        if: always()
+        run: rm -f "$KUBECONFIG"
