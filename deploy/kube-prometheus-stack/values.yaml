@@ -1,0 +1,92 @@
+# Values for prometheus-community/kube-prometheus-stack.
+# Install into the monitoring namespace:
+#   helm upgrade --install kube-prometheus-stack prometheus-community/kube-prometheus-stack \
+#     -n monitoring --create-namespace -f deploy/kube-prometheus-stack/values.yaml
+#
+# Secrets are not stored in this file:
+#   kubectl -n monitoring create secret generic grafana-admin \
+#     --from-literal=admin-user=admin \
+#     --from-literal=admin-password="$GRAFANA_ADMIN_PASSWORD"
+#   kubectl -n monitoring create secret generic alertmanager-telegram \
+#     --from-literal=bot_token="$TELEGRAM_BOT_TOKEN" \
+#     --from-literal=chat_id="$TELEGRAM_CHAT_ID"
+#
+# Persistence is intentionally disabled for the first pass: the Timeweb
+# StorageClass name is not known yet. Enable PVCs in a follow-up change after
+# checking `kubectl get sc`.
+
+grafana:
+  admin:
+    existingSecret: grafana-admin
+    userKey: admin-user
+    passwordKey: admin-password
+  persistence:
+    enabled: false
+  ingress:
+    enabled: true
+    ingressClassName: nginx
+    hosts:
+      - grafana.example.com
+    path: /
+    tls: []
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+
+prometheus:
+  prometheusSpec:
+    retention: 5d
+    resources:
+      requests:
+        cpu: 1000m
+        memory: 2Gi
+    storageSpec: {}
+
+alertmanager:
+  alertmanagerSpec:
+    replicas: 1
+    secrets:
+      - alertmanager-telegram
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+    storage: {}
+  config:
+    global:
+      resolve_timeout: 5m
+    route:
+      receiver: telegram
+      group_by:
+        - alertname
+        - namespace
+      group_wait: 30s
+      group_interval: 5m
+      repeat_interval: 4h
+      routes:
+        - receiver: telegram-watchdog
+          matchers:
+            - alertname = "Watchdog"
+          group_by:
+            - alertname
+          group_wait: 0s
+          group_interval: 1m
+          repeat_interval: 1h
+        - receiver: telegram
+          matchers:
+            - 'severity =~ "warning|critical"'
+          repeat_interval: 4h
+    receivers:
+      - name: telegram
+        telegram_configs:
+          - bot_token_file: /etc/alertmanager/secrets/alertmanager-telegram/bot_token
+            chat_id_file: /etc/alertmanager/secrets/alertmanager-telegram/chat_id
+            parse_mode: HTML
+            send_resolved: true
+      - name: telegram-watchdog
+        telegram_configs:
+          - bot_token_file: /etc/alertmanager/secrets/alertmanager-telegram/bot_token
+            chat_id_file: /etc/alertmanager/secrets/alertmanager-telegram/chat_id
+            parse_mode: HTML
+            send_resolved: false
