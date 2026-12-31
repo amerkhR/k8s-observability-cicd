@@ -1,0 +1,26 @@
+# Values for stefanprodan/podinfo.
+# Chart version is pinned in .github/workflows/platform.yaml and README.md.
+replicaCount: 2
+
+service:
+  type: ClusterIP
+
+serviceMonitor:
+  enabled: true
+  interval: 15s
+  additionalLabels:
+    release: kube-prometheus-stack
+
+ingress:
+  enabled: true
+  className: nginx
+  hosts:
+    - host: podinfo.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 64Mi
