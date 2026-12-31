@@ -93,7 +93,6 @@ jobs:
       GRAFANA_ADMIN_PASSWORD: ${{ secrets.GRAFANA_ADMIN_PASSWORD }}
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-      KUBECONFIG: ${{ runner.temp }}/kubeconfig
     steps:
       - uses: actions/checkout@v4
 
@@ -104,11 +103,14 @@ jobs:
 
       - name: Get cluster kubeconfig
         working-directory: terraform/live
+        env:
+          KUBECONFIG: ${{ runner.temp }}/kubeconfig
         run: |
           set -euo pipefail
           terraform init -input=false
           terraform output -raw kubeconfig > "$KUBECONFIG"
           chmod 600 "$KUBECONFIG"
+          echo "KUBECONFIG=$KUBECONFIG" >> "$GITHUB_ENV"
 
       - name: Add Helm repositories
         run: |
@@ -191,4 +193,4 @@ jobs:
 
       - name: Remove kubeconfig
         if: always()
-        run: rm -f "$KUBECONFIG"
+        run: rm -f "${KUBECONFIG:-$RUNNER_TEMP/kubeconfig}"
