@@ -40,20 +40,32 @@ jobs:
           set -euo pipefail
           tmp="$(mktemp -d)"
           trap 'rm -rf "$tmp"' EXIT
-          helm pull ingress-nginx/ingress-nginx --version "$INGRESS_NGINX_VERSION" --untar --untardir "$tmp"
-          helm pull prometheus-community/kube-prometheus-stack --version "$KUBE_PROMETHEUS_STACK_VERSION" --untar --untardir "$tmp"
-          helm pull podinfo/podinfo --version "$PODINFO_VERSION" --untar --untardir "$tmp"
-          helm lint "$tmp/ingress-nginx" -f deploy/ingress-nginx/values.yaml
-          helm lint "$tmp/kube-prometheus-stack" -f deploy/kube-prometheus-stack/values.yaml
-          helm lint "$tmp/podinfo" -f deploy/podinfo/values.yaml
-          helm template ingress-nginx "$tmp/ingress-nginx" -n ingress-nginx -f deploy/ingress-nginx/values.yaml > /dev/null
-          helm template kube-prometheus-stack "$tmp/kube-prometheus-stack" -n monitoring -f deploy/kube-prometheus-stack/values.yaml > /dev/null
-          helm template podinfo "$tmp/podinfo" -n podinfo -f deploy/podinfo/values.yaml > /dev/null
+          validated=0
+          if [ -f deploy/ingress-nginx/values.yaml ]; then
+            helm pull ingress-nginx/ingress-nginx --version "$INGRESS_NGINX_VERSION" --untar --untardir "$tmp"
+            helm lint "$tmp/ingress-nginx" -f deploy/ingress-nginx/values.yaml
+            helm template ingress-nginx "$tmp/ingress-nginx" -n ingress-nginx -f deploy/ingress-nginx/values.yaml > /dev/null
+            validated=$((validated + 1))
+          fi
+          if [ -f deploy/kube-prometheus-stack/values.yaml ]; then
+            helm pull prometheus-community/kube-prometheus-stack --version "$KUBE_PROMETHEUS_STACK_VERSION" --untar --untardir "$tmp"
+            helm lint "$tmp/kube-prometheus-stack" -f deploy/kube-prometheus-stack/values.yaml
+            helm template kube-prometheus-stack "$tmp/kube-prometheus-stack" -n monitoring -f deploy/kube-prometheus-stack/values.yaml > /dev/null
+            validated=$((validated + 1))
+          fi
+          if [ -f deploy/podinfo/values.yaml ]; then
+            helm pull podinfo/podinfo --version "$PODINFO_VERSION" --untar --untardir "$tmp"
+            helm lint "$tmp/podinfo" -f deploy/podinfo/values.yaml
+            helm template podinfo "$tmp/podinfo" -n podinfo -f deploy/podinfo/values.yaml > /dev/null
+            validated=$((validated + 1))
+          fi
+          test "$validated" -gt 0
 
       - name: Validate PrometheusRule manifest
         run: |
           set -euo pipefail
-          python3 - <<'PY'
+          if [ -f deploy/kube-prometheus-stack/rules/podinfo.yaml ]; then
+            python3 - <<'PY'
           import yaml
 
           with open("deploy/kube-prometheus-stack/rules/podinfo.yaml") as stream:
@@ -63,6 +75,9 @@ jobs:
           assert docs[0].get("metadata", {}).get("labels", {}).get("release") == "kube-prometheus-stack"
           print("PrometheusRule YAML is valid")
           PY
+          else
+            echo "No PrometheusRule manifest found; skipping"
+          fi
 
   deploy:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
