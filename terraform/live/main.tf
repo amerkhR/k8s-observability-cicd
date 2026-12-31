@@ -18,7 +18,9 @@ resource "twc_k8s_cluster" "polite-chickadee-cluster" {
   }
 
   maintenance_slot {
-    type = "any_time"
+    type = "fixed_time"
+    from = "02:00"
+    to   = "05:00"
   }
 
   timeouts {
@@ -31,7 +33,7 @@ resource "twc_k8s_node_group" "diligent-finch-node-group" {
   name              = "Diligent Finch"
   node_count        = 2
   is_autoscaling    = false
-  is_autohealing    = false
+  is_autohealing    = true
   public_ip_enabled = true
 
   configuration {
