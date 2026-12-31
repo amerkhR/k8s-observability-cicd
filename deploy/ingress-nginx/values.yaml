@@ -1,0 +1,10 @@
+# Values for the upstream ingress-nginx chart.
+# Chart version is pinned in .github/workflows/platform.yaml and README.md.
+controller:
+  replicaCount: 1
+  service:
+    type: LoadBalancer
+  resources:
+    requests:
+      cpu: 100m
+      memory: 90Mi
