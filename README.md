@@ -21,6 +21,15 @@
   <img src="https://img.shields.io/badge/Telegram-26A5E4?style=for-the-badge&logo=telegram&logoColor=white" alt="Telegram">
 </p>
 
+<p align="center">
+  <a href="https://github.com/amerkhR/k8s-observability-cicd/actions/workflows/terraform.yaml">
+    <img src="https://github.com/amerkhR/k8s-observability-cicd/actions/workflows/terraform.yaml/badge.svg?branch=main" alt="Terraform CI">
+  </a>
+  <a href="https://github.com/amerkhR/k8s-observability-cicd/actions/workflows/platform.yaml">
+    <img src="https://github.com/amerkhR/k8s-observability-cicd/actions/workflows/platform.yaml/badge.svg?branch=main" alt="Platform CI/CD">
+  </a>
+</p>
+
 ## О проекте
 
 Учебно-практический проект по построению **observability-платформы в Kubernetes**: инфраструктура описана в **Terraform**, приложение и мониторинг разворачиваются через **Helm**, секреты приходят из **HashiCorp Vault**, метрики собирает **Prometheus**, визуализирует **Grafana**, а алерты уходят в **Telegram** через **Alertmanager**.
@@ -29,14 +38,13 @@
 
 - **Timeweb Cloud** — VPC, Kubernetes-кластер и worker-ноды.
 - **Terraform** — декларативное управление инфраструктурой, S3 remote state.
-- **GitHub Actions** — автоматические `fmt`, `validate`, `plan` и `apply`.
+- **GitHub Actions** — автоматические `fmt`, `validate`, `plan`, `apply` для инфраструктуры и валидация/деплой Helm-чартов платформы.
 - **Kubernetes + k0s** — runtime-платформа для приложений и мониторинга.
 - **Helm** — установка `ingress-nginx`, `kube-prometheus-stack` и `podinfo`.
 - **Vault + External Secrets Operator** — безопасная доставка секретов в кластер.
 - **Prometheus Operator** — ServiceMonitor, PrometheusRule и автоматическое обнаружение целей.
 - **Grafana** — дашборд с p95 latency приложения.
 - **Alertmanager + Telegram** — доставка firing и resolved-уведомлений.
-
 
 ### ☁️ Timeweb Cloud + Terraform
 
@@ -53,13 +61,25 @@ State хранится в S3 Timeweb Cloud (`https://s3.twcstorage.ru`, реги
 
 ### ⚙️ GitHub Actions
 
-Пайплайн `.github/workflows/terraform.yaml` автоматизирует работу с инфраструктурой:
+В репозитории настроены два независимых CI/CD-пайплайна:
 
+**1. Инфраструктура (`.github/workflows/terraform.yaml`)**
 - `check` — `terraform fmt -check -recursive`, `terraform init -backend=false`, `terraform validate`;
 - `plan` — запускается на pull request и публикует результат в GitHub Step Summary;
 - `apply` — запускается только при push в `main`, с окружением `production` и защитой через concurrency-группу.
 
-Секреты Timeweb и S3 передаются через GitHub Secrets: `TWC_TOKEN`, `TF_STATE_ACCESS_KEY`, `TF_STATE_SECRET_KEY`.
+**2. Платформа и мониторинг (`.github/workflows/platform.yaml`)**
+- `validate` — запускается на pull request и push в `main`: скачивает зафиксированные версии Helm-чартов, выполняет `helm lint`, рендер через `helm template` и проверку синтаксиса всех YAML-манифестов в `deploy/`;
+- `deploy` — запускается только после успешной валидации при push в `main` (окружение `production`): подключается к кластеру через `KUBE_CONFIG_B64`, синхронизирует `ExternalSecret`, разворачивает `ingress-nginx`, `kube-prometheus-stack`, `PrometheusRule` и `podinfo` с флагом `--rollback-on-failure`, после чего выполняет post-deploy проверки.
+
+
+<img width="1875" height="896" alt="image" src="https://github.com/user-attachments/assets/348158f1-49d6-4e36-a339-07d66d4d8e80" />
+
+<img width="1920" height="902" alt="image" src="https://github.com/user-attachments/assets/e783201a-e811-49c8-a889-3f843fa28169" />
+
+
+
+Секреты Timeweb, S3 и доступ к кластеру передаются через GitHub Environment Secrets (`production`): `TWC_TOKEN`, `TF_STATE_ACCESS_KEY`, `TF_STATE_SECRET_KEY`, `KUBE_CONFIG_B64`.
 
 ### ☸️ Kubernetes + k0s
 
@@ -106,10 +126,7 @@ ExternalSecret-объекты синхронизируют секреты в nam
 
 <img width="1880" height="970" alt="image" src="https://github.com/user-attachments/assets/9ffe0043-f238-4a69-b0c2-54f4d12f490f" />
 
-
-
 <img width="1280" height="666" alt="image" src="https://github.com/user-attachments/assets/c77751b1-70f6-4235-9dd6-6a3631b7e832" />
-
 
 Основу мониторинга составляет Helm-чарт **kube-prometheus-stack**, включающий:
 
@@ -132,7 +149,6 @@ ExternalSecret-объекты синхронизируют секреты в nam
 
 <img width="2327" height="1554" alt="image" src="https://github.com/user-attachments/assets/9e9086c6-e732-4c11-a0b7-f47e56006a27" />
 
-
 Alertmanager отправляет уведомления в Telegram:
 
 - маршрут для `severity =~ "warning|critical"`;
@@ -145,7 +161,6 @@ Alertmanager отправляет уведомления в Telegram:
 **Podinfo 7.1.0** — демонстрационное приложение и источник метрик.
 
 <img width="1280" height="664" alt="image" src="https://github.com/user-attachments/assets/e62598f5-dea5-4680-b901-b9d2755325f8" />
-
 
 В `deploy/podinfo/values.yaml` заданы:
 
@@ -161,14 +176,14 @@ Readiness- и liveness-пробы чарт включает сам: `/readyz` и
 
 <img width="1189" height="1203" alt="image" src="https://github.com/user-attachments/assets/455c7d30-854a-4401-a4c6-5fe29cdbd3a5" />
 
-
 ## Структура репозитория
 
 ```text
 .
 ├── .github/
 │   └── workflows/
-│       └── terraform.yaml              # CI: fmt, validate, plan, apply
+│       ├── terraform.yaml              # CI/CD инфраструктуры: fmt, validate, plan, apply
+│       └── platform.yaml               # CI/CD платформы: lint, template, Helm deploy
 ├── terraform/
 │   ├── bootstrap/                      # S3-бакет для remote state
 │   │   ├── main.tf
@@ -198,36 +213,3 @@ Readiness- и liveness-пробы чарт включает сам: `/readyz` и
 │   └── images/                         # скриншоты для README
 ├── README.md
 └── .gitignore
-```
-
-## Мониторинг и алертинг
-
-### Метрика приложения
-
-Podinfo отдаёт Prometheus-метрику `http_request_duration_seconds` на `/metrics`. Так как это histogram, Prometheus хранит серии:
-
-- `http_request_duration_seconds_bucket`;
-- `http_request_duration_seconds_sum`;
-- `http_request_duration_seconds_count`.
-
-В Grafana построен график p95 latency:
-
-```promql
-histogram_quantile(0.95,
-  sum by (le) (
-    rate(http_request_duration_seconds_bucket{job=~".*podinfo.*"}[5m])
-  )
-)
-```
-
-### PrometheusRule
-
-Правила лежат в `deploy/kube-prometheus-stack/rules/podinfo.yaml` и применяются в namespace `monitoring`:
-
-| Алерт | Условие | `for` | Severity |
-|---|---|---|---|
-| `PodinfoTargetDown` | `absent(up{job=~".*podinfo.*"}) == 1` или `up{job=~".*podinfo.*"} == 0` | 5m | warning |
-| `PodinfoHighP95Latency` | p95 latency > 0.5s | 10m | warning |
-
-`absent()` используется специально для корректной обработки масштабирования в ноль: когда у сервиса исчезают endpoints, серия `up` может пропасть полностью, и условие `up == 0` не сработает.
-
