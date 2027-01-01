@@ -9,7 +9,7 @@ output "cluster_id" {
 }
 
 output "cluster_status" {
-  description = "Статус кластера по API Timeweb."
+  description = "Статус кластера k8s по API Timeweb."
   value       = twc_k8s_cluster.polite-chickadee-cluster.status
 }
 
