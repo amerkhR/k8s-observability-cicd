@@ -1,0 +1,23 @@
+# Chart: podinfo/podinfo 7.1.0
+
+replicaCount: 2
+
+serviceMonitor:
+  enabled: true
+  interval: 15s
+  additionalLabels:
+    release: kube-prometheus-stack
+
+ingress:
+  enabled: true
+  className: nginx
+  hosts:
+    - host: podinfo.amerkahnov.com
+      paths:
+        - path: /
+          pathType: Prefix
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 64Mi
