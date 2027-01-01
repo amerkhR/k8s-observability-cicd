@@ -1,6 +1,10 @@
 name: platform
 
 on:
+  pull_request:
+    paths:
+      - "deploy/**"
+      - ".github/workflows/platform.yaml"
   push:
     branches:
       - main
@@ -94,6 +98,7 @@ jobs:
           PY
 
   deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: validate
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -127,7 +132,17 @@ jobs:
           set -euo pipefail
           umask 077
 
+          if [ -z "${KUBE_CONFIG_B64:-}" ]; then
+            echo "::error::Secret KUBE_CONFIG_B64 is empty or not defined"
+            exit 1
+          fi
+
           printf '%s' "$KUBE_CONFIG_B64" | base64 --decode > "$RUNNER_TEMP/kubeconfig"
+          chmod 600 "$RUNNER_TEMP/kubeconfig"
+
+          test -s "$RUNNER_TEMP/kubeconfig"
+
+          export KUBECONFIG="$RUNNER_TEMP/kubeconfig"
           echo "KUBECONFIG=$RUNNER_TEMP/kubeconfig" >> "$GITHUB_ENV"
 
           kubectl cluster-info
