@@ -10,13 +10,16 @@ spec:
     - name: podinfo
       rules:
         - alert: PodinfoTargetDown
-          expr: up{job=~".*podinfo.*"} == 0
+          expr: |
+            absent(up{job=~".*podinfo.*"}) == 1
+            or
+            up{job=~".*podinfo.*"} == 0
           for: 5m
           labels:
             severity: warning
           annotations:
             summary: "Podinfo target is down"
-            description: "Prometheus has not been able to scrape podinfo for 5 minutes."
+            description: "Prometheus has not been able to scrape podinfo for 5 minutes (or all podinfo targets disappeared)."
 
         - alert: PodinfoHighP95Latency
           expr: |
