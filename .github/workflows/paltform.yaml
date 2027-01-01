@@ -1,0 +1,221 @@
+name: platform
+
+on:
+  pull_request:
+    paths:
+      - "deploy/**"
+      - ".github/workflows/platform.yaml"
+  push:
+    branches:
+      - main
+    paths:
+      - "deploy/**"
+      - ".github/workflows/platform.yaml"
+
+permissions:
+  contents: read
+
+env:
+  INGRESS_NGINX_CHART_VERSION: "4.15.1"
+  KUBE_PROMETHEUS_STACK_CHART_VERSION: "96.14.1"
+  PODINFO_CHART_VERSION: "7.1.0"
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: v4.3.3
+
+      - name: Add Helm repositories
+        run: |
+          helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx
+          helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+          helm repo add podinfo https://stefanprodan.github.io/podinfo
+          helm repo update
+
+      - name: Pull pinned charts
+        run: |
+          mkdir -p "$RUNNER_TEMP/charts"
+
+          helm pull ingress-nginx/ingress-nginx \
+            --version "$INGRESS_NGINX_CHART_VERSION" \
+            --untar --untardir "$RUNNER_TEMP/charts"
+
+          helm pull prometheus-community/kube-prometheus-stack \
+            --version "$KUBE_PROMETHEUS_STACK_CHART_VERSION" \
+            --untar --untardir "$RUNNER_TEMP/charts"
+
+          helm pull podinfo/podinfo \
+            --version "$PODINFO_CHART_VERSION" \
+            --untar --untardir "$RUNNER_TEMP/charts"
+
+      - name: Lint Helm charts
+        run: |
+          helm lint "$RUNNER_TEMP/charts/ingress-nginx" \
+            -n ingress-nginx \
+            -f deploy/ingress-nginx/values.yaml
+
+          helm lint "$RUNNER_TEMP/charts/kube-prometheus-stack" \
+            -n monitoring \
+            -f deploy/kube-prometheus-stack/values.yaml
+
+          helm lint "$RUNNER_TEMP/charts/podinfo" \
+            -n podinfo \
+            -f deploy/podinfo/values.yaml
+
+      - name: Render Helm charts
+        run: |
+          helm template ingress-nginx "$RUNNER_TEMP/charts/ingress-nginx" \
+            -n ingress-nginx \
+            -f deploy/ingress-nginx/values.yaml >/dev/null
+
+          helm template kube-prometheus-stack "$RUNNER_TEMP/charts/kube-prometheus-stack" \
+            -n monitoring \
+            -f deploy/kube-prometheus-stack/values.yaml >/dev/null
+
+          helm template podinfo "$RUNNER_TEMP/charts/podinfo" \
+            -n podinfo \
+            -f deploy/podinfo/values.yaml >/dev/null
+
+      - name: Validate YAML syntax
+        run: |
+          python3 -m pip install --quiet pyyaml
+          python3 - <<'PY'
+          import glob
+          import yaml
+
+          for path in sorted(glob.glob("deploy/**/*.yaml", recursive=True)):
+              with open(path, encoding="utf-8") as f:
+                  list(yaml.safe_load_all(f))
+              print(f"OK {path}")
+          PY
+
+  deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    environment:
+      name: production
+      url: https://grafana.amerkahnov.com
+
+    concurrency:
+      group: platform-deploy
+      cancel-in-progress: false
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup kubectl
+        uses: azure/setup-kubectl@v4
+        with:
+          version: v1.37.4
+
+      - name: Setup Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: v4.3.3
+
+      - name: Configure kubeconfig
+        env:
+          KUBE_CONFIG_B64: ${{ secrets.KUBE_CONFIG_B64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+
+          if [ -z "${KUBE_CONFIG_B64:-}" ]; then
+            echo "::error::Secret KUBE_CONFIG_B64 is empty or not defined"
+            exit 1
+          fi
+
+          printf '%s' "$KUBE_CONFIG_B64" | base64 --decode > "$RUNNER_TEMP/kubeconfig"
+          chmod 600 "$RUNNER_TEMP/kubeconfig"
+
+          test -s "$RUNNER_TEMP/kubeconfig"
+
+          export KUBECONFIG="$RUNNER_TEMP/kubeconfig"
+          echo "KUBECONFIG=$RUNNER_TEMP/kubeconfig" >> "$GITHUB_ENV"
+
+          kubectl cluster-info
+
+      - name: Add Helm repositories
+        run: |
+          helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx
+          helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+          helm repo add podinfo https://stefanprodan.github.io/podinfo
+          helm repo update
+
+      - name: Check cluster prerequisites
+        run: |
+          # External Secrets Operator должен быть установлен заранее:
+          # в репозитории есть только ClusterSecretStore/ExternalSecret, но не установка самого ESO.
+          kubectl get crd externalsecrets.external-secrets.io >/dev/null
+
+          # Секрет AppRole для ClusterSecretStore тоже должен существовать заранее.
+          kubectl -n external-secrets get secret vault-approle >/dev/null
+
+      - name: Create monitoring namespace and sync external secrets
+        run: |
+          kubectl create namespace monitoring --dry-run=client -o yaml | kubectl apply -f -
+
+          kubectl apply -f deploy/external-secrets/cluster-secret-store.yaml
+          kubectl wait --for=condition=Ready \
+            clustersecretstore/vault-backend \
+            --timeout=1m
+
+          kubectl apply -f deploy/external-secrets/external-secrets.yaml
+          kubectl -n monitoring wait --for=condition=Ready \
+            externalsecret/grafana-admin \
+            externalsecret/telegram-alertmanager \
+            --timeout=3m
+
+      - name: Deploy ingress-nginx
+        run: |
+          helm -n ingress-nginx upgrade --install ingress-nginx ingress-nginx/ingress-nginx \
+            --version "$INGRESS_NGINX_CHART_VERSION" \
+            --create-namespace \
+            -f deploy/ingress-nginx/values.yaml \
+            --rollback-on-failure \
+            --timeout 5m
+
+          kubectl apply -f deploy/ingress-nginx/loadbalancer.yaml
+
+      - name: Deploy kube-prometheus-stack
+        run: |
+          helm -n monitoring upgrade --install kube-prometheus-stack \
+            prometheus-community/kube-prometheus-stack \
+            --version "$KUBE_PROMETHEUS_STACK_CHART_VERSION" \
+            -f deploy/kube-prometheus-stack/values.yaml \
+            --rollback-on-failure \
+            --timeout 15m
+
+      - name: Apply PrometheusRule
+        run: |
+          kubectl apply -f deploy/kube-prometheus-stack/rules/podinfo.yaml
+
+      - name: Deploy podinfo
+        run: |
+          helm -n podinfo upgrade --install podinfo podinfo/podinfo \
+            --version "$PODINFO_CHART_VERSION" \
+            --create-namespace \
+            -f deploy/podinfo/values.yaml \
+            --rollback-on-failure \
+            --timeout 5m
+
+      - name: Post-deploy checks
+        run: |
+          kubectl -n ingress-nginx get svc ingress-nginx-controller ingress-nginx-controller-lb
+          kubectl -n monitoring get externalsecret grafana-admin telegram-alertmanager
+          kubectl -n monitoring get prometheusrule podinfo
+          kubectl -n podinfo rollout status deploy/podinfo --timeout=120s
+          kubectl -n podinfo get servicemonitor podinfo
+          kubectl -n podinfo get ingress podinfo
