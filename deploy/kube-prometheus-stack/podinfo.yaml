@@ -1,0 +1,33 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: podinfo
+  namespace: monitoring
+  labels:
+    release: kube-prometheus-stack
+spec:
+  groups:
+    - name: podinfo
+      rules:
+        - alert: PodinfoTargetDown
+          expr: up{job=~".*podinfo.*"} == 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Podinfo target is down"
+            description: "Prometheus has not been able to scrape podinfo for 5 minutes."
+
+        - alert: PodinfoHighP95Latency
+          expr: |
+            histogram_quantile(0.95,
+              sum by (le) (
+                rate(http_request_duration_seconds_bucket{job=~".*podinfo.*"}[5m])
+              )
+            ) > 0.5
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Podinfo p95 latency is high"
+            description: "Podinfo p95 latency is above 0.5 seconds for 10 minutes."
